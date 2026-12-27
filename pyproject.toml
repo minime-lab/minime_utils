@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "minime-utils"
-version = "1.6.1"
+version = "1.7.0"
 description = "Shared utilities for minime home server (Minio access, logging, settings, etc.)"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -13,6 +13,9 @@ dependencies = [
     "pandas>=2.0.0",
     "python-dotenv>=1.0.0",
 ]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.135.1"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -24,6 +27,8 @@ include = ["minime_utils*"]
 
 [dependency-groups]
 dev = [
+    "fastapi>=0.135.1",
+    "httpx>=0.28",
     "pre-commit>=4.6.2",
     "pytest>=9.0.2",
     "ruff",

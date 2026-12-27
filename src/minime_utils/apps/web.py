@@ -1,0 +1,78 @@
+"""Shared FastAPI defaults for MiniMe services."""
+
+import logging
+import os
+import tomllib
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI
+from starlette.concurrency import run_in_threadpool
+
+from .dotenv import load_dotenv
+from .logger import MinimeLogger
+from .paths import LocalPathResolver, MinioPathResolver
+from .settings import load_settings
+from .versioning import resolve_app_version
+
+
+async def health() -> dict[str, str]:
+    """Report process liveness."""
+    return {"status": "ok"}
+
+
+class MinimeApp(FastAPI):
+    """Configure a MiniMe service from the project containing module_file."""
+
+    def __init__(self, module_file: str | Path, **kwargs: Any) -> None:
+        self.local_paths = LocalPathResolver.from_module(module_file)
+        root = self.local_paths.root
+        load_dotenv(module_file, required=True)
+        logging.basicConfig(level=logging.INFO)
+        self.env = os.getenv("ENV", "local")
+        self.settings = load_settings(module_file)
+        with (root / "pyproject.toml").open("rb") as metadata:
+            self.package_name = tomllib.load(metadata)["project"]["name"]
+
+        kwargs.setdefault("title", self.package_name)
+        if "version" not in kwargs:
+            kwargs["version"] = resolve_app_version(
+                self.package_name, module_file=root / "pyproject.toml", pyproject_parents=0
+            )
+        super().__init__(**kwargs)
+
+        config = self.settings["logging"]
+        self.minio_paths = MinioPathResolver(
+            bucket=config["minio_bucket"], root_prefix=config["minio_prefix"]
+        )
+        logs = self.minio_paths.add_relative_path("logs", "logs")
+        self.minime_logger = MinimeLogger.from_config(
+            self.settings,
+            name=self.package_name,
+            minio_bucket=logs.bucket,
+            minio_prefix=logs.key,
+            project_root=root,
+        )
+        self.logger = self.minime_logger.logger
+        self.dt_started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        self._original_lifespan = self.router.lifespan_context
+        self.router.lifespan_context = self._lifespan
+        self.middleware("http")(self._flush_logs_after_request)
+        self.add_api_route("/health", health, methods=["GET"], tags=["Health"])
+
+    @asynccontextmanager
+    async def _lifespan(self, app):
+        try:
+            async with self._original_lifespan(app) as state:
+                yield state
+        finally:
+            await run_in_threadpool(self.minime_logger.close)
+
+    async def _flush_logs_after_request(self, request, call_next):
+        try:
+            return await call_next(request)
+        finally:
+            await run_in_threadpool(self.minime_logger.flush)
