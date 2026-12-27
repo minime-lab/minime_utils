@@ -27,22 +27,30 @@ class MinimeApp(FastAPI):
     """Configure a MiniMe service from the project containing module_file."""
 
     def __init__(self, module_file: str | Path, **kwargs: Any) -> None:
-        self.local_paths = LocalPathResolver.from_module(module_file)
-        root = self.local_paths.root
-        load_dotenv(module_file, required=True)
-        logging.basicConfig(level=logging.INFO)
-        self.env = os.getenv("ENV", "local")
-        self.settings = load_settings(module_file)
-        with (root / "pyproject.toml").open("rb") as metadata:
-            self.package_name = tomllib.load(metadata)["project"]["name"]
-
+        self._load_project(module_file)
         kwargs.setdefault("title", self.package_name)
         if "version" not in kwargs:
             kwargs["version"] = resolve_app_version(
-                self.package_name, module_file=root / "pyproject.toml", pyproject_parents=0
+                self.package_name,
+                module_file=self.local_paths.root / "pyproject.toml",
+                pyproject_parents=0,
             )
         super().__init__(**kwargs)
 
+        self._configure_logging()
+        self.dt_started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.add_api_route("/health", health, methods=["GET"], tags=["Health"])
+
+    def _load_project(self, module_file: str | Path) -> None:
+        self.local_paths = LocalPathResolver.from_module(module_file)
+        load_dotenv(module_file, required=True)
+        self.env = os.getenv("ENV", "local")
+        self.settings = load_settings(module_file)
+        with (self.local_paths.root / "pyproject.toml").open("rb") as metadata:
+            self.package_name = tomllib.load(metadata)["project"]["name"]
+
+    def _configure_logging(self) -> None:
+        logging.basicConfig(level=logging.INFO)
         config = self.settings["logging"]
         self.minio_paths = MinioPathResolver(
             bucket=config["minio_bucket"], root_prefix=config["minio_prefix"]
@@ -53,15 +61,13 @@ class MinimeApp(FastAPI):
             name=self.package_name,
             minio_bucket=logs.bucket,
             minio_prefix=logs.key,
-            project_root=root,
+            project_root=self.local_paths.root,
         )
         self.logger = self.minime_logger.logger
-        self.dt_started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
         self._original_lifespan = self.router.lifespan_context
         self.router.lifespan_context = self._lifespan
         self.middleware("http")(self._flush_logs_after_request)
-        self.add_api_route("/health", health, methods=["GET"], tags=["Health"])
 
     @asynccontextmanager
     async def _lifespan(self, app):
