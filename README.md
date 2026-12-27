@@ -2,7 +2,141 @@
 
 Shared utilities package for the minime homeserver ecosystem.
 
-Current scope focuses on a reusable MinIO/S3-compatible toolkit used by apps and DAGs.
+## MiniMe application architecture
+
+The Hello World example shows how an app uses this library. Each application
+repository owns its endpoints, Docker configuration and deployment workflows.
+Scripts and DAGs can use the shared utilities independently.
+
+```text
+MiniMe Application
+│
+├── Application Layer
+│   └── FastAPI endpoints
+│
+├── Shared MiniMe Utilities
+│   ├── Configuration
+│   ├── Versioning
+│   ├── Environment management
+│   ├── Path management
+│   ├── Logging
+│   ├── MinIO operations
+│   ├── Parameter storage
+│   ├── Backups
+│   ├── Email
+│   └── DAG utilities
+│
+└── Infrastructure
+    ├── Docker
+    ├── Docker Compose
+    ├── CI
+    └── Deployment
+```
+
+## Getting started with MinimeApp
+
+Install the `web` extra of `minime-utils`. Pass the application module's
+`__file__` so that MiniMe can locate the project files.
+
+```python
+from minime_utils.apps.web import MinimeApp
+
+app = MinimeApp(__file__, title="Hello World from Minime App")
+
+
+@app.get("/")
+async def root():
+    app.logger.info("Root endpoint called", extra={"environment": app.env})
+    return {"message": app.params.get("greeting", "Hello World")}
+```
+
+The example uses a greeting from MinIO when available. Every MinimeApp
+includes `GET /health`, which returns HTTP 200 and `{"status": "ok"}`.
+FastAPI provides `/docs`, `/redoc` and `/openapi.json` by default.
+
+### Startup and shutdown
+
+```text
+MinimeApp(__file__)
+    ├── pyproject.toml  → package name and version fallback
+    ├── .env            → environment and MinIO credentials
+    ├── settings.toml   → logging and storage paths
+    └── FastAPI         → logger, middleware and /health
+        │
+        ▼
+Application startup
+    ├── Read params.json or create {}
+    └── Enter the application's lifespan handler
+        │
+        ▼
+Serve HTTP requests
+        │
+        ▼
+Application shutdown
+    ├── Exit the application's lifespan handler
+    └── Flush logs and close the logger
+```
+
+### Available application properties
+
+| Property | Purpose |
+| --- | --- |
+| `app.title` | API title, defaulting to the project name |
+| `app.package_name` | Name from the project’s `pyproject.toml` |
+| `app.version` | Explicit API version or version resolved from package metadata and project files |
+| `app.env` | Value of `ENV`, defaulting to `local` |
+| `app.dt_started` | Local time when the app instance was created, formatted as `YYYY-MM-DD HH:MM:SS` |
+| `app.settings` | Parsed `settings.toml` dictionary |
+| `app.logger` | Python logger for calls such as `app.logger.info(...)` |
+| `app.minime_logger` | Manager for the logging queue, rotating files and MinIO uploads |
+| `app.local_paths` | Local path resolver with the project root at `app.local_paths.root` |
+| `app.minio_paths` | MinIO resolver with named locations at `app.minio_paths.paths.logs` and `app.minio_paths.paths.params` |
+| `app.params` | Read-only parameter mapping available from lifespan startup onwards |
+
+### MinIO storage layout
+
+With the Hello World logging settings, the bucket contains the following objects.
+
+```text
+minime-lab/
+└── apps/
+    └── hello_world_minime_app/
+        ├── logs/
+        └── params.json
+```
+
+The log location comes from `[logging]` in `settings.toml`. The
+[parameter file](#minio-parameters) always uses the project name under
+`minime-lab/apps/`, even if you change the log prefix or API title.
+
+### HTTP request and logging flow
+
+```text
+Incoming HTTP request
+        │
+        ▼
+    Middleware
+        │
+        ▼
+    API endpoint
+        │
+        ├── app.logger.info(...)
+        │
+        ▼
+    Middleware
+        │
+        ├── Flush logging queue
+        ├── Rotate local log file
+        └── Upload logs to MinIO
+        │
+        ▼
+    HTTP response
+```
+
+The middleware runs the flush in a worker thread and waits for it before
+returning the response. It also flushes on `/health` and when an endpoint
+raises an exception. Failed uploads leave the rotated file available for
+retry, subject to the configured rotation limit.
 
 ## App configuration
 
@@ -251,3 +385,34 @@ Release this library before migrating consumers. After publishing the desired
 version/tag, run `uv lock --upgrade-package minime-utils` in each consumer
 repository and rebuild its app or task image. Old frozen lockfiles will not
 contain newly added modules.
+
+## MinIO parameters
+
+At startup, MinimeApp reads `minime-lab/apps/<project.name>/params.json`
+before running the application's lifespan handler. The project name comes
+from pyproject.toml. A missing object is created with the contents `{}`.
+The bucket must already exist. The application needs read access and
+permission to create the object if missing. An unreadable file or a JSON
+value other than an object stops startup.
+
+For example, with `{"timeout": 15, "debug": false}` in the file, use these
+lookups inside a route or lifespan handler.
+
+```python
+timeout = app.params["timeout"]
+debug = app.params.get("debug", False)
+```
+
+Edit the file in MinIO and restart the app to pick up changes.
+The mapping is read-only at the top level. No edits are saved to MinIO.
+
+Outside FastAPI, read any JSON parameter file directly.
+
+```python
+from minime_utils.minio import read_params
+
+params = read_params(bucket="minime-lab", key="apps/example/params.json")
+```
+
+By default a missing file raises MinIOObjectNotFoundError. Pass
+`create_if_missing=True` to initialise it as MinimeApp does.

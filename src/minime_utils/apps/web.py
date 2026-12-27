@@ -11,9 +11,10 @@ from typing import Any
 from fastapi import FastAPI
 from starlette.concurrency import run_in_threadpool
 
+from ..minio.params import read_params
 from .dotenv import load_dotenv
 from .logger import MinimeLogger
-from .paths import LocalPathResolver, MinioPathResolver
+from .paths import LocalPathResolver, MinioPath, MinioPathResolver
 from .settings import load_settings
 from .versioning import resolve_app_version
 
@@ -38,6 +39,9 @@ class MinimeApp(FastAPI):
         super().__init__(**kwargs)
 
         self._configure_logging()
+        self.minio_paths.paths.add(
+            "params", MinioPath("minime-lab", f"apps/{self.package_name}/params.json")
+        )
         self.dt_started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.add_api_route("/health", health, methods=["GET"], tags=["Health"])
 
@@ -72,6 +76,10 @@ class MinimeApp(FastAPI):
     @asynccontextmanager
     async def _lifespan(self, app):
         try:
+            path = self.minio_paths.paths.params
+            self.params = await run_in_threadpool(
+                read_params, bucket=path.bucket, key=path.key, create_if_missing=True
+            )
             async with self._original_lifespan(app) as state:
                 yield state
         finally:

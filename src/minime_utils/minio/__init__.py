@@ -33,6 +33,7 @@ from .listing import (
     list_objects,
     object_exists,
 )
+from .params import read_params
 from .readers import read_bytes, read_csv, read_dataframe, read_json, read_text
 from .writers import write_bytes, write_csv, write_dataframe, write_json, write_text
 
@@ -52,6 +53,7 @@ __all__ = [
     "read_bytes",
     "read_text",
     "read_json",
+    "read_params",
     "read_csv",
     "read_dataframe",
     # writers
